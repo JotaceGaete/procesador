@@ -92,6 +92,7 @@ export default function Workspace({ novelId }: { novelId: string }) {
   const showCard = useCallback((id: string) => requestAnimationFrame(() => requestAnimationFrame(() => setActiveImage(id))), []);
 
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [proseChapter, setProseChapter] = useState<string | null>(null);
   // Goes up each time «Mejorar selección» is pressed: the Asistente improves the selection.
   const [improveTick, setImproveTick] = useState(0);
   const [stats, setStats] = useState({ words: 0, chars: 0 });
@@ -679,6 +680,14 @@ export default function Workspace({ novelId }: { novelId: string }) {
             <span className="meta words">{stats.words.toLocaleString("es")} palabras</span>
             <LockToggle locked={locked} busy={lockBusy} onToggle={() => void toggleLock()} />
             <SaveStatus state={save.state} onRetry={save.retry} onOverwrite={save.overwrite} />
+            <button className={`link${proseChapter === chapter.id ? " on" : ""}`}
+              aria-pressed={proseChapter === chapter.id}
+              disabled={!visualEditor || locked || reading !== null || !loaded.defaultProvider}
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => setProseChapter(id => id === chapter.id ? null : chapter.id)}
+              title="Escribir una idea dentro del manuscrito y convertirla en prosa">
+              ✦ Modo Prosa
+            </button>
             {/* Formato (docs/formato-texto.md). The text keeps the focus, and with it the selection. */}
             <span className="format-actions">
               <button
@@ -787,6 +796,27 @@ export default function Workspace({ novelId }: { novelId: string }) {
             heading={current ? chapterHeading(chapterIndex, current.title, reserved) : undefined}
             images={manuscriptImages}
             pending={pending}
+            prose={proseChapter === chapter.id && loaded.defaultProvider ? {
+              novelId: novel.id,
+              provider: (() => {
+                const saved = readPref("provider") as ProviderId | null;
+                return saved && loaded.providers.includes(saved) ? saved : loaded.defaultProvider!;
+              })(),
+              confirmTokens: loaded.confirmTokens,
+            } : undefined}
+            onProseClose={() => setProseChapter(null)}
+            onProseApply={async (request, text, signal) => {
+              assertTarget(request.chapterId, "insert");
+              if (signal.aborted || editorRef.current?.getContent() !== request.content)
+                throw new Error("El manuscrito cambió. Cierra Modo Prosa y vuelve a abrirlo en el lugar deseado; tu idea se conserva.");
+              await keepBeforeAI(request.chapterId);
+              assertTarget(request.chapterId, "insert");
+              if (signal.aborted || editorRef.current?.getContent() !== request.content)
+                throw new Error("El manuscrito cambió. No se ha insertado nada.");
+              if (!editorRef.current?.insertAt(request.cursor, text))
+                throw new Error("No se pudo insertar la prosa.");
+              afterApply(true, "Prosa insertada en el manuscrito.");
+            }}
           />
         ) : (
           <ChapterEditor
