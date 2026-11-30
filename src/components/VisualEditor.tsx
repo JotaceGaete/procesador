@@ -11,7 +11,8 @@
  * byte for byte where the author didn't type.
  */
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
+import InlineProse, { type ProseRequest } from "./InlineProse";
 import { EditorState, NodeSelection, Plugin, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView, type NodeView } from "prosemirror-view";
 import { Fragment, Slice, type Node as PMNode } from "prosemirror-model";
@@ -46,6 +47,9 @@ interface Props {
   heading?: { number: string; title: string };
   images: ManuscriptImage[];
   pending: Pending;
+  prose?: Omit<ProseRequest, "content" | "cursor" | "chapterId">;
+  onProseApply?(request: ProseRequest, text: string, signal: AbortSignal): Promise<void>;
+  onProseClose?(): void;
 }
 
 /** How long typing may run before `content` (autosave, word count, the image card) catches up. */
@@ -178,6 +182,9 @@ const VisualEditor = forwardRef<EditorHandle, Props>(function VisualEditor(props
   const scrollRef = useRef<HTMLDivElement>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const [inline, setInline] = useState<{ host: HTMLElement; request: ProseRequest } | null>(null);
+  const proseCallbacks = useRef({ apply: props.onProseApply, close: props.onProseClose });
+  proseCallbacks.current = { apply: props.onProseApply, close: props.onProseClose };
   const store = useMemo<ImageStore>(() => ({ images: new Map(), pending: {}, listeners: new Set() }), []);
   const callbacks = useRef({ onSelection, onCaret, onImageFiles });
   callbacks.current = { onSelection, onCaret, onImageFiles };
@@ -333,6 +340,35 @@ const VisualEditor = forwardRef<EditorHandle, Props>(function VisualEditor(props
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one view per chapter (remounted by key)
   }, []);
+
+  const proseEnabled = !!props.prose && !locked && !hidden;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !proseEnabled || !props.prose) return;
+    const { $head } = view.state.selection;
+    // Keep the composer at a paragraph boundary, never inside an existing sentence.
+    const pos = $head.depth > 0 ? $head.end(1) : $head.pos;
+    const content = getContent();
+    const cursor = posToOffset(view.state.doc, pos);
+    const host = document.createElement("span");
+    host.style.display = "block";
+    host.contentEditable = "false";
+    const request = { ...props.prose, chapterId, content, cursor };
+    view.setProps({
+      decorations: state => DecorationSet.create(state.doc, [
+        Decoration.widget(Math.min(pos, state.doc.content.size), host, {
+          key: "inline-prose", side: 1, stopEvent: () => true, ignoreSelection: true,
+        }),
+      ]),
+    });
+    setInline({ host, request });
+    return () => {
+      if (viewRef.current === view) view.setProps({ decorations: undefined });
+      setInline(null);
+    };
+    // Fix the destination and provider for the lifetime of this composer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proseEnabled, chapterId]);
 
   // Locking or unlocking: the view asks `editable` again (contenteditable on or off).
   useEffect(() => {
@@ -562,6 +598,15 @@ const VisualEditor = forwardRef<EditorHandle, Props>(function VisualEditor(props
         </header>
       )}
       <div ref={mountRef} />
+      {inline && proseEnabled && createPortal(
+        <InlineProse request={inline.request}
+          onApply={async (text, signal) => {
+            if (!proseCallbacks.current.apply) throw new Error("Modo Prosa no disponible.");
+            await proseCallbacks.current.apply(inline.request, text, signal);
+          }}
+          onClose={() => proseCallbacks.current.close?.()} />,
+        inline.host,
+      )}
     </div>
   );
 });
